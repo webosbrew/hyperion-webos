@@ -1,5 +1,7 @@
 #include "hyperion_client.h"
 #include "log.h"
+#include <pthread.h>
+#include <signal.h>
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -24,6 +26,7 @@ static int _write_message(const void* buffer, size_t size);
 static bool _parse_reply(hyperionnet_Reply_table_t reply);
 
 static int sockfd;
+static pthread_mutex_t _write_lock = PTHREAD_MUTEX_INITIALIZER;
 static bool _registered = false;
 static int _priority = 0;
 static const char* _origin = NULL;
@@ -36,6 +39,7 @@ int hyperion_client(const char* origin, const char* hostname, int port, bool uni
     _priority = priority;
     _connected = false;
     _registered = false;
+    signal(SIGPIPE, SIG_IGN);
     sockfd = 0;
 
     if (unix_socket) {
@@ -45,14 +49,21 @@ int hyperion_client(const char* origin, const char* hostname, int port, bool uni
     }
 }
 
+static pthread_mutex_t sock_lock = PTHREAD_MUTEX_INITIALIZER;
+
 int hyperion_read()
 {
     if (!sockfd)
         return -1;
     uint8_t headbuff[4];
+    errno = 0;
     int n = read(sockfd, headbuff, 4);
+    if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR))
+        return 0;
+    if (n <= 0)
+        return -1;
     uint32_t messageSize = ((headbuff[0] << 24) & 0xFF000000) | ((headbuff[1] << 16) & 0x00FF0000) | ((headbuff[2] << 8) & 0x0000FF00) | ((headbuff[3]) & 0x000000FF);
-    if (n < 0 || messageSize >= sizeof(recvBuff))
+    if (messageSize >= sizeof(recvBuff))
         return -1;
     n = read(sockfd, recvBuff, messageSize);
     if (n < 0)
@@ -63,10 +74,12 @@ int hyperion_read()
 
 int hyperion_destroy()
 {
-    if (!sockfd)
-        return 0;
-    close(sockfd);
-    sockfd = 0;
+    pthread_mutex_lock(&sock_lock);
+    if (sockfd > 0) {
+        close(sockfd);
+        sockfd = 0;
+    }
+    pthread_mutex_unlock(&sock_lock);
     return 0;
 }
 
@@ -123,18 +136,53 @@ int hyperion_set_register(const char* origin, int priority)
 
 int _write_message(const void* buffer, size_t size)
 {
+    pthread_mutex_lock(&_write_lock);
+    if (!sockfd) {
+        pthread_mutex_unlock(&_write_lock);
+        return -1;
+    }
     const uint8_t header[] = {
         (uint8_t)((size >> 24) & 0xFF),
         (uint8_t)((size >> 16) & 0xFF),
         (uint8_t)((size >> 8) & 0xFF),
         (uint8_t)(size & 0xFF)
     };
-    const struct iovec iov[] = {
+    struct iovec iov[2] = {
         { (void*)header, sizeof(header) },
         { (void*)buffer, size }
     };
-
-    return writev(sockfd, iov, 2) == (ssize_t)(sizeof(header) + size) ? 0 : -1;
+    size_t remaining = sizeof(header) + size;
+    int retries = 0;
+    while (remaining > 0) {
+        ssize_t written = writev(sockfd, iov, 2);
+        if (written > 0) {
+            size_t adv = (size_t)written;
+            remaining -= adv;
+            if (adv >= iov[0].iov_len) {
+                adv -= iov[0].iov_len;
+                iov[0].iov_len = 0;
+                iov[1].iov_base = (uint8_t*)iov[1].iov_base + adv;
+                iov[1].iov_len -= adv;
+            } else {
+                iov[0].iov_base = (uint8_t*)iov[0].iov_base + adv;
+                iov[0].iov_len -= adv;
+            }
+            retries = 0;
+        } else if (written < 0 && (errno == EINTR || ((errno == EAGAIN || errno == EWOULDBLOCK) && ++retries <= 2))) {
+            continue;
+        } else {
+            WARN("Incomplete FlatBuffers write (remaining=%zu, err=%s), resetting socket to avoid stream desync", remaining, strerror(errno));
+            shutdown(sockfd, SHUT_RDWR);
+            close(sockfd);
+            sockfd = 0;
+            _connected = false;
+            _registered = false;
+            pthread_mutex_unlock(&_write_lock);
+            return -1;
+        }
+    }
+    pthread_mutex_unlock(&_write_lock);
+    return 0;
 }
 
 int _send_message(const void* buffer, size_t size)

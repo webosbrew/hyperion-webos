@@ -216,7 +216,8 @@ void* unicapture_run(void* data)
                 if (this->fallback_callback != NULL) {
                     this->fallback_callback(this->callback_data, true);
                 }
-                if (this->fallback_callback != NULL) this->fallback_callback(this->callback_data, true);
+                if (this->fallback_callback != NULL)
+                    this->fallback_callback(this->callback_data, true);
                 last_primary_probe = now;
                 home_probe_hits = 0;
             } else {
@@ -313,7 +314,10 @@ void* unicapture_run(void* data)
             } else {
                 pthread_mutex_unlock(&this->video_lock);
                 video_acquire_failures = 0;
-                if (drm_fallback_active) { INFO("Unprotected video recovered"); drm_fallback_active = false; }
+                if (drm_fallback_active) {
+                    INFO("Unprotected video recovered");
+                    drm_fallback_active = false;
+                }
             }
         } else {
             pthread_mutex_unlock(&this->video_lock);
@@ -326,7 +330,8 @@ void* unicapture_run(void* data)
                 if (this->fallback_video_running) {
                     fallback_video_capture->terminate(fallback_video_capture->state);
                     this->fallback_video_running = false;
-                    if (this->fallback_callback != NULL) this->fallback_callback(this->callback_data, false);
+                    if (this->fallback_callback != NULL)
+                        this->fallback_callback(this->callback_data, false);
                 }
                 drm_fallback_active = false;
                 this->vtcapture_stalled = false;
@@ -346,7 +351,8 @@ void* unicapture_run(void* data)
                         this->vtcapture_stalled = false;
                         this->vtcapture_stall_count = 0;
                         video_acquire_failures = 0;
-                        if (this->fallback_callback != NULL) this->fallback_callback(this->callback_data, false);
+                        if (this->fallback_callback != NULL)
+                            this->fallback_callback(this->callback_data, false);
                     } else {
                         INFO("Histogram worker exited while DRM/HDMI still active, scheduling immediate restart");
                         last_fallback_start = 0;
@@ -403,7 +409,11 @@ void* unicapture_run(void* data)
             }
             if (false) {
                 last_primary_probe = now;
-                if (this->fallback_video_running) { fallback_video_capture->terminate(fallback_video_capture->state); this->fallback_video_running = false; usleep(150000); }
+                if (this->fallback_video_running) {
+                    fallback_video_capture->terminate(fallback_video_capture->state);
+                    this->fallback_video_running = false;
+                    usleep(150000);
+                }
                 if (video_capture->state == NULL && video_capture->init) {
                     if (video_capture->init(&this->video_config, &video_capture->state) != 0) {
                         video_capture->state = NULL;
@@ -412,7 +422,8 @@ void* unicapture_run(void* data)
                 if (video_capture->state != NULL && video_capture->start(video_capture->state) == 0) {
                     frame_info_t probe_frame = { 0 };
                     if (video_capture->acquire_frame(video_capture->state, &probe_frame) == 0 && probe_frame.pixel_format != PIXFMT_INVALID) {
-                        if (video_capture->release_frame) video_capture->release_frame(video_capture->state, &probe_frame);
+                        if (video_capture->release_frame)
+                            video_capture->release_frame(video_capture->state, &probe_frame);
                         INFO("Primary video capture confirmed active again, leaving Histogram DRM fallback");
                         this->video_capture_running = true;
                         video_acquire_failures = 0;
@@ -576,9 +587,9 @@ void* unicapture_run(void* data)
                 const uint8_t* p = final_frame.planes[0].buffer;
                 size_t mid = ((size_t)(final_frame.height / 2) * (size_t)final_frame.width + (size_t)(final_frame.width / 2)) * 3;
                 INFO("unicapture: sending DRM histogram frame to receiver (%dx%d, fmt=%d, px0=[%u,%u,%u], center=[%u,%u,%u])",
-                     final_frame.width, final_frame.height, final_frame.pixel_format,
-                     (unsigned)p[0], (unsigned)p[1], (unsigned)p[2],
-                     (unsigned)p[mid], (unsigned)p[mid + 1], (unsigned)p[mid + 2]);
+                    final_frame.width, final_frame.height, final_frame.pixel_format,
+                    (unsigned)p[0], (unsigned)p[1], (unsigned)p[2],
+                    (unsigned)p[mid], (unsigned)p[mid + 1], (unsigned)p[mid + 2]);
                 last_hist_log = now;
             }
             this->callback(this->callback_data, final_frame.width, final_frame.height, final_frame.planes[0].buffer);
