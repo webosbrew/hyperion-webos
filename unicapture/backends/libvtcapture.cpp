@@ -130,7 +130,7 @@ int capture_start(void* state)
             fd = open("/dev/forcecapture", O_RDWR);
             if (fd < 0) {
                 ERR("Can't open /dev/forcecapture!");
-                ret = -2;
+                ret = -17;
                 goto err_init;
             }
 
@@ -140,7 +140,7 @@ int capture_start(void* state)
             DBG("Closing /dev/forcecapture");
             close(fd);
         }
-        ret = -2;
+        ret = -17;
         goto err_init;
     } else if (ret == 11) {
 
@@ -285,6 +285,7 @@ int capture_wait(void* state)
 
                 return -99; // Restart video capture
             }
+            usleep(16000);
             return -1;
         } else if (ret == 12) {
             ERR("vtCapture_currentCaptureBuffInfo() failed: %d", ret);
