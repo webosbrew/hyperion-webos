@@ -106,11 +106,40 @@ void* unicapture_vsync_handler(void* data)
     INFO("vsync thread starting...");
 
     while (this->vsync_thread_running) {
-        if (this->vsync && this->video_capture_running && this->video_capture->wait) {
-            if ((this->video_capture->wait(this->video_capture->state)) == -99) { // stop video capture (will be started again in unicapture_run())
-                INFO("Stopping video capture.");
-                this->video_capture->terminate(this->video_capture->state);
-                this->video_capture_running = false;
+        if (this->vsync && this->fallback_video_running && this->fallback_video_capture && this->fallback_video_capture->wait) {
+            if ((this->fallback_video_capture->wait(this->fallback_video_capture->state)) == -99) {
+                INFO("Stopping Histogram fallback capture for restart.");
+                this->fallback_video_capture->terminate(this->fallback_video_capture->state);
+                this->fallback_video_running = false;
+            }
+        } else if (this->vsync) {
+            pthread_mutex_lock(&this->video_lock);
+            if (this->video_capture_running && this->video_capture != NULL && this->video_capture->state != NULL && this->video_capture->wait) {
+                this->vsync_in_video_wait = true;
+                int vw_rc = this->video_capture->wait(this->video_capture->state);
+                this->vsync_in_video_wait = false;
+                bool is_vtcapture = (this->video_capture->name && strstr(this->video_capture->name, "vtcapture") != NULL);
+                if (vw_rc == -99) {
+                    INFO("Stopping video capture.");
+                    if (is_vtcapture && ++this->vtcapture_stall_count >= 1 && this->fallback_video_capture != NULL) {
+                        WARN("Primary video capture stalled (%u times), enabling Histogram fallback...", this->vtcapture_stall_count);
+                        this->vtcapture_stalled = true;
+                    } else {
+                        this->video_capture->terminate(this->video_capture->state);
+                        this->video_capture_running = false;
+                    }
+                } else if (is_vtcapture && (vw_rc == -17 || vw_rc == -13) && this->fallback_video_capture != NULL) {
+                    if (++this->vtcapture_stall_count >= 3) {
+                        WARN("Primary video capture DRM-blocked in wait (rc=%d, %u times), enabling Histogram fallback...", vw_rc, this->vtcapture_stall_count);
+                        this->vtcapture_stalled = true;
+                    }
+                } else if (vw_rc == 0) {
+                    this->vtcapture_stall_count = 0;
+                }
+                pthread_mutex_unlock(&this->video_lock);
+            } else {
+                pthread_mutex_unlock(&this->video_lock);
+                usleep(1000000 / (this->fps == 0 ? 30 : this->fps));
             }
         } else {
             usleep(1000000 / (this->fps == 0 ? 30 : this->fps));
@@ -130,11 +159,17 @@ void* unicapture_run(void* data)
     unicapture_state_t* this = (unicapture_state_t*)data;
     capture_backend_t* ui_capture = this->ui_capture;
     capture_backend_t* video_capture = this->video_capture;
+    capture_backend_t* fallback_video_capture = this->fallback_video_capture;
 
     uint64_t framecounter = 0;
     uint64_t framecounter_start = getticks_us();
 
     uint64_t last_video_start = 0;
+    uint64_t last_fallback_start = 0;
+    uint64_t last_primary_probe = 0;
+    unsigned home_probe_hits = 0;
+    unsigned video_acquire_failures = 0;
+    bool drm_fallback_active = false;
     uint64_t last_ui_start = 0;
 
     converter_t ui_converter;
@@ -146,6 +181,7 @@ void* unicapture_run(void* data)
     converter_init(&final_converter);
 
     pthread_mutex_init(&this->vsync_lock, NULL);
+    pthread_mutex_init(&this->video_lock, NULL);
     pthread_cond_init(&this->vsync_cond, NULL);
 
     frame_info_t blended_frame = { PIXFMT_INVALID };
@@ -169,12 +205,64 @@ void* unicapture_run(void* data)
             }
         }
 
-        if ((now - last_video_start) > 1000000 && video_capture != NULL && !this->video_capture_running) {
+        if (drm_fallback_active && fallback_video_capture != NULL && !this->fallback_video_running && (last_fallback_start == 0 || (now - last_fallback_start) > 500000)) {
+            last_fallback_start = now;
+            if (fallback_video_capture->start(fallback_video_capture->state) == 0) {
+                INFO("Histogram DRM fallback started");
+                this->histogram_used_in_session = true;
+                this->app_switched = false;
+                this->drm_fallback_start_us = now;
+                this->fallback_video_running = true;
+                if (this->fallback_callback != NULL) {
+                    this->fallback_callback(this->callback_data, true);
+                }
+                if (this->fallback_callback != NULL) this->fallback_callback(this->callback_data, true);
+                last_primary_probe = now;
+                home_probe_hits = 0;
+            } else {
+                DBG("Histogram DRM fallback waiting for DRM pipeline to settle, will retry...");
+            }
+        }
+        if (!drm_fallback_active && this->vtcapture_stalled && fallback_video_capture != NULL && !this->fallback_video_running) {
+            INFO("Starting Histogram fallback immediately after primary video stall...");
+            pthread_mutex_lock(&this->video_lock);
+            if (this->video_capture_running && video_capture != NULL && video_capture->state != NULL) {
+                video_capture->terminate(video_capture->state);
+                this->video_capture_running = false;
+            }
+            if (video_capture != NULL && video_capture->cleanup && video_capture->state != NULL) {
+                video_capture->cleanup(video_capture->state);
+                video_capture->state = NULL;
+            }
+            pthread_mutex_unlock(&this->video_lock);
+            this->app_switched = false;
+            drm_fallback_active = true;
+            last_primary_probe = now;
+            last_fallback_start = 0;
+        }
+        if (!drm_fallback_active && !this->vtcapture_stalled && (now - last_video_start) > 3000000 && video_capture != NULL && !this->video_capture_running) {
             last_video_start = now;
             DBG("Attempting video capture init...");
-            if (video_capture->start(video_capture->state) == 0) {
+            if (video_capture->state == NULL && video_capture->init) {
+                if (video_capture->init(&this->video_config, &video_capture->state) != 0) {
+                    video_capture->state = NULL;
+                }
+            }
+            int start_rc = (video_capture->state != NULL) ? video_capture->start(video_capture->state) : -1;
+            if (start_rc == 0) {
                 INFO("Video capture started");
                 this->video_capture_running = true;
+            } else if (((!this->hdmi_app_foreground && !this->home_app_foreground && (start_rc == -13 || this->drm_app_foreground)) || this->vtcapture_stalled || (this->hdmi_app_foreground && this->histogram_used_in_session)) && fallback_video_capture != NULL && !this->fallback_video_running) {
+                INFO("Starting Histogram fallback (rc=%d, drm_fg=%d, hdmi_fg=%d, stalled=%d)...", start_rc, this->drm_app_foreground, this->hdmi_app_foreground, this->vtcapture_stalled);
+                if (video_capture->cleanup && video_capture->state != NULL) {
+                    video_capture->cleanup(video_capture->state);
+                    video_capture->state = NULL;
+                }
+                usleep(150000);
+                this->app_switched = false;
+                drm_fallback_active = true;
+                last_primary_probe = now;
+                last_fallback_start = 0;
             }
         }
 
@@ -192,21 +280,160 @@ void* unicapture_run(void* data)
         frame_info_t video_frame_converted = { PIXFMT_INVALID };
 
         // Capture frames
-        if (this->ui_capture_running) {
+        bool histogram_primary = (this->video_capture_running && video_capture && video_capture->name && strcmp(video_capture->name, "libhistogram_backend.so") == 0);
+        if (this->ui_capture_running && !this->fallback_video_running && !histogram_primary) {
             if ((ret = ui_capture->acquire_frame(ui_capture->state, &ui_frame)) != 0) {
                 ui_frame.pixel_format = PIXFMT_INVALID;
             }
         }
 
-        if (this->video_capture_running) {
+        pthread_mutex_lock(&this->video_lock);
+        if (this->video_capture_running && video_capture != NULL && video_capture->state != NULL) {
             if ((ret = video_capture->acquire_frame(video_capture->state, &video_frame)) != 0) {
                 DBG("video_capture acquire_frame failed: %d", ret);
                 video_frame.pixel_format = PIXFMT_INVALID;
+                if (!this->hdmi_app_foreground && !this->home_app_foreground && (++video_acquire_failures >= 2 || this->vtcapture_stalled) && fallback_video_capture != NULL) {
+                    INFO("DRM interruption detected (ret=%d, stalled=%d), releasing primary driver for Histogram fallback...", ret, this->vtcapture_stalled);
+                    this->video_capture_running = false;
+                    video_capture->terminate(video_capture->state);
+                    if (video_capture->cleanup && video_capture->state != NULL) {
+                        video_capture->cleanup(video_capture->state);
+                        video_capture->state = NULL;
+                    }
+                    pthread_mutex_unlock(&this->video_lock);
+                    usleep(200000);
+                    video_acquire_failures = 0;
+                    this->app_switched = false;
+                    drm_fallback_active = true;
+                    last_primary_probe = now;
+                    last_fallback_start = 0;
+                } else {
+                    pthread_mutex_unlock(&this->video_lock);
+                }
+            } else {
+                pthread_mutex_unlock(&this->video_lock);
+                video_acquire_failures = 0;
+                if (drm_fallback_active) { INFO("Unprotected video recovered"); drm_fallback_active = false; }
+            }
+        } else {
+            pthread_mutex_unlock(&this->video_lock);
+        }
+
+        if (drm_fallback_active && fallback_video_capture != NULL) {
+            if (this->app_switched && !this->drm_app_foreground && !(this->hdmi_app_foreground && this->vtcapture_stalled)) {
+                this->app_switched = false;
+                INFO("Foreground app changed, exiting Histogram DRM fallback to restore UI/video capture");
+                if (this->fallback_video_running) {
+                    fallback_video_capture->terminate(fallback_video_capture->state);
+                    this->fallback_video_running = false;
+                    if (this->fallback_callback != NULL) this->fallback_callback(this->callback_data, false);
+                }
+                drm_fallback_active = false;
+                this->vtcapture_stalled = false;
+                this->vtcapture_stall_count = 0;
+                video_acquire_failures = 0;
+            }
+        }
+        if (drm_fallback_active && fallback_video_capture != NULL) {
+            if (this->fallback_video_running && (ret = fallback_video_capture->acquire_frame(fallback_video_capture->state, &video_frame)) != 0) {
+                video_frame.pixel_format = PIXFMT_INVALID;
+                if (ret == -1) {
+                    fallback_video_capture->terminate(fallback_video_capture->state);
+                    this->fallback_video_running = false;
+                    if (!this->drm_app_foreground && !this->hdmi_app_foreground) {
+                        INFO("Histogram DRM stream ended on non-DRM app, returning to normal UI/video capture");
+                        drm_fallback_active = false;
+                        this->vtcapture_stalled = false;
+                        this->vtcapture_stall_count = 0;
+                        video_acquire_failures = 0;
+                        if (this->fallback_callback != NULL) this->fallback_callback(this->callback_data, false);
+                    } else {
+                        INFO("Histogram worker exited while DRM/HDMI still active, scheduling immediate restart");
+                        last_fallback_start = 0;
+                    }
+                    if (this->ui_capture_running && ui_capture != NULL && ui_capture->acquire_frame(ui_capture->state, &ui_frame) != 0) {
+                        ui_frame.pixel_format = PIXFMT_INVALID;
+                    }
+                } else if (ret == -2 && this->ui_capture_running && ui_capture != NULL) {
+                    if (ui_capture->acquire_frame(ui_capture->state, &ui_frame) != 0) {
+                        ui_frame.pixel_format = PIXFMT_INVALID;
+                    }
+                }
+            }
+            if (false && (now - last_primary_probe) > 3000000 && video_capture != NULL) {
+                last_primary_probe = now;
+                if (video_capture->state == NULL && video_capture->init) {
+                    if (video_capture->init(&this->video_config, &video_capture->state) != 0) {
+                        video_capture->state = NULL;
+                    }
+                }
+                int probe_rc = (video_capture->state != NULL) ? video_capture->start(video_capture->state) : -17;
+                if (probe_rc == 0) {
+                    home_probe_hits = 0;
+                    INFO("Unprotected video active again, switching back from Histogram to primary video capture");
+                    if (this->fallback_video_running) {
+                        fallback_video_capture->terminate(fallback_video_capture->state);
+                        this->fallback_video_running = false;
+                    }
+                    drm_fallback_active = false;
+                    this->video_capture_running = true;
+                    video_acquire_failures = 0;
+                } else if (probe_rc != -17) {
+                    if (video_capture->cleanup && video_capture->state != NULL) {
+                        video_capture->cleanup(video_capture->state);
+                        video_capture->state = NULL;
+                    }
+                    if (++home_probe_hits >= 2) {
+                        home_probe_hits = 0;
+                        INFO("DRM session ended (Home/UI active, rc=%d), returning to UI capture", probe_rc);
+                        if (this->fallback_video_running) {
+                            fallback_video_capture->terminate(fallback_video_capture->state);
+                            this->fallback_video_running = false;
+                        }
+                        drm_fallback_active = false;
+                        video_acquire_failures = 0;
+                    }
+                } else {
+                    home_probe_hits = 0;
+                    if (video_capture->cleanup && video_capture->state != NULL) {
+                        video_capture->cleanup(video_capture->state);
+                        video_capture->state = NULL;
+                    }
+                }
+            }
+            if (false) {
+                last_primary_probe = now;
+                if (this->fallback_video_running) { fallback_video_capture->terminate(fallback_video_capture->state); this->fallback_video_running = false; usleep(150000); }
+                if (video_capture->state == NULL && video_capture->init) {
+                    if (video_capture->init(&this->video_config, &video_capture->state) != 0) {
+                        video_capture->state = NULL;
+                    }
+                }
+                if (video_capture->state != NULL && video_capture->start(video_capture->state) == 0) {
+                    frame_info_t probe_frame = { 0 };
+                    if (video_capture->acquire_frame(video_capture->state, &probe_frame) == 0 && probe_frame.pixel_format != PIXFMT_INVALID) {
+                        if (video_capture->release_frame) video_capture->release_frame(video_capture->state, &probe_frame);
+                        INFO("Primary video capture confirmed active again, leaving Histogram DRM fallback");
+                        this->video_capture_running = true;
+                        video_acquire_failures = 0;
+                        drm_fallback_active = false;
+                    } else {
+                        video_capture->terminate(video_capture->state);
+                        if (video_capture->cleanup && video_capture->state) {
+                            video_capture->cleanup(video_capture->state);
+                            video_capture->state = NULL;
+                        }
+                        usleep(150000);
+                        last_fallback_start = 0;
+                    }
+                } else {
+                    last_fallback_start = 0;
+                }
             }
         }
 
         uint64_t frame_acquired = getticks_us();
-        pixel_format_t target_format = this->target_format;
+        pixel_format_t target_format = (video_frame.pixel_format == PIXFMT_RGB) ? PIXFMT_RGB : this->target_format;
         pixel_format_t blend_format = (target_format == PIXFMT_RGB || target_format == PIXFMT_ARGB) ? PIXFMT_ARGB : PIXFMT_YUV420_SEMI_PLANAR;
 
         // Convert frame to suitable video formats
@@ -231,7 +458,7 @@ void* unicapture_run(void* data)
         bool got_frame = true;
 
         // Blend frames and prepare for sending
-        if (video_frame_converted.pixel_format != PIXFMT_INVALID && ui_frame_converted.pixel_format != PIXFMT_INVALID) {
+        if (video_frame.pixel_format != PIXFMT_RGB && video_frame_converted.pixel_format != PIXFMT_INVALID && ui_frame_converted.pixel_format != PIXFMT_INVALID) {
             const int width = video_frame_converted.width;
             const int height = video_frame_converted.height;
 
@@ -308,7 +535,7 @@ void* unicapture_run(void* data)
                     converter_run(&final_converter, &blended_frame, &final_frame, target_format);
                 }
             }
-        } else if (ui_frame_converted.pixel_format != PIXFMT_INVALID) {
+        } else if (video_frame.pixel_format != PIXFMT_RGB && ui_frame_converted.pixel_format != PIXFMT_INVALID) {
             if (ui_frame_converted.pixel_format == target_format) {
                 borrow_frame(&final_frame, &ui_frame_converted);
             } else {
@@ -344,6 +571,16 @@ void* unicapture_run(void* data)
         }
 
         if (this->callback != NULL && (target_format == PIXFMT_RGB || target_format == PIXFMT_ARGB)) {
+            static uint64_t last_hist_log = 0;
+            if (video_frame.pixel_format == PIXFMT_RGB && final_frame.planes[0].buffer != NULL && (now - last_hist_log) >= 5000000ULL) {
+                const uint8_t* p = final_frame.planes[0].buffer;
+                size_t mid = ((size_t)(final_frame.height / 2) * (size_t)final_frame.width + (size_t)(final_frame.width / 2)) * 3;
+                INFO("unicapture: sending DRM histogram frame to receiver (%dx%d, fmt=%d, px0=[%u,%u,%u], center=[%u,%u,%u])",
+                     final_frame.width, final_frame.height, final_frame.pixel_format,
+                     (unsigned)p[0], (unsigned)p[1], (unsigned)p[2],
+                     (unsigned)p[mid], (unsigned)p[mid + 1], (unsigned)p[mid + 2]);
+                last_hist_log = now;
+            }
             this->callback(this->callback_data, final_frame.width, final_frame.height, final_frame.planes[0].buffer);
         }
 
@@ -359,7 +596,15 @@ void* unicapture_run(void* data)
         }
 
         if (video_frame.pixel_format != PIXFMT_INVALID) {
-            video_capture->release_frame(video_capture->state, &video_frame);
+            if (this->fallback_video_running && fallback_video_capture != NULL) {
+                fallback_video_capture->release_frame(fallback_video_capture->state, &video_frame);
+            } else {
+                pthread_mutex_lock(&this->video_lock);
+                if (this->video_capture_running && video_capture != NULL && video_capture->state != NULL) {
+                    video_capture->release_frame(video_capture->state, &video_frame);
+                }
+                pthread_mutex_unlock(&this->video_lock);
+            }
         }
 
         uint64_t frame_released = getticks_us();
@@ -397,10 +642,19 @@ void* unicapture_run(void* data)
         this->ui_capture_running = false;
     }
 
-    if (this->video_capture_running) {
+    pthread_mutex_lock(&this->video_lock);
+    if (this->video_capture_running && video_capture != NULL && video_capture->state != NULL) {
         DBG("Terminating Video capture...");
         video_capture->terminate(video_capture->state);
         this->video_capture_running = false;
+    }
+    pthread_mutex_unlock(&this->video_lock);
+    pthread_mutex_destroy(&this->video_lock);
+
+    if (this->fallback_video_running && fallback_video_capture != NULL) {
+        DBG("Terminating Histogram fallback capture...");
+        fallback_video_capture->terminate(fallback_video_capture->state);
+        this->fallback_video_running = false;
     }
 
     for (int i = 0; i < MAX_PLANES; i++) {

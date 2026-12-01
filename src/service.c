@@ -67,6 +67,17 @@ int service_feed_frame(void* data __attribute__((unused)), int width, int height
     return 0;
 }
 
+static void service_on_drm_fallback(void* data, bool active)
+{
+    service_t* service = (service_t*)data;
+    if (service == NULL || service->settings == NULL || service->settings->no_hdr)
+        return;
+    char* host = service->settings->unix_socket ? "127.0.0.1" : service->settings->address;
+    INFO("DRM histogram fallback %s: setting HyperHDR tone mapping to %s", active ? "active" : "ended", active ? "OFF (0)" : "ON (1)");
+    if (set_hdr_state(host, RPC_PORT, service->last_tv_range, active) != 0)
+        ERR("service_on_drm_fallback: set_hdr_state failed");
+}
+
 int service_feed_nv12_frame(void* data __attribute__((unused)), int width, int height, uint8_t* y, uint8_t* uv, int stride_y, int stride_uv)
 {
     int ret;
@@ -87,6 +98,8 @@ int service_init(service_t* service, settings_t* settings)
     service->unicapture.target_format = settings->send_nv12 ? PIXFMT_YUV420_SEMI_PLANAR : PIXFMT_RGB;
     service->unicapture.callback = &service_feed_frame;
     service->unicapture.callback_nv12 = &service_feed_nv12_frame;
+    service->unicapture.fallback_callback = &service_on_drm_fallback;
+    service->last_tv_range = (DynamicRange)0;
     service->unicapture.callback_data = (void*)service;
     service->unicapture.dump_frames = settings->dump_frames;
 
@@ -94,6 +107,9 @@ int service_init(service_t* service, settings_t* settings)
 
     return 0;
 }
+
+static capture_backend_t fallback_video_backend;
+static bool fallback_backend_initialized = false;
 
 void service_init_backends(service_t* service)
 {
@@ -106,6 +122,7 @@ void service_init_backends(service_t* service)
     config.quirks = settings->quirks;
 
     const char* const ui_backends[] = { "libgm_backend.so", "libhalgal_backend.so", NULL };
+    service->unicapture.video_config = config;
     const char* const video_backends[] = { "libvtcapture_backend.so", "libdile_vt_backend.so", NULL };
     char backend_name[FILENAME_MAX] = { 0 };
 
@@ -131,6 +148,13 @@ void service_init_backends(service_t* service)
         }
     }
 
+    if (settings->histogram_profile != NULL && strlen(settings->histogram_profile) > 0) {
+        setenv("HYPERION_HISTOGRAM_PROFILE", settings->histogram_profile, 1);
+    }
+    if (settings->histogram_geometry != NULL && strlen(settings->histogram_geometry) > 0) {
+        setenv("HYPERION_HISTOGRAM_GEOMETRY", settings->histogram_geometry, 1);
+    }
+
     if (!service->video_backend_initialized) {
         service->unicapture.video_capture = NULL;
 
@@ -150,6 +174,23 @@ void service_init_backends(service_t* service)
                     service->video_backend_initialized = true;
                 }
             }
+
+            if (settings->drm_fallback) {
+                if (!fallback_backend_initialized && service->video_backend.name != NULL && strcmp(service->video_backend.name, "libvtcapture_backend.so") == 0) {
+                    if (unicapture_init_backend(&config, &fallback_video_backend, "libhistogram_backend.so") == 0) {
+                        INFO("Histogram DRM fallback backend ready (profile: %s).",
+                            settings->histogram_profile ? settings->histogram_profile : "default");
+                        service->unicapture.fallback_video_capture = &fallback_video_backend;
+                        fallback_backend_initialized = true;
+                    } else {
+                        WARN("Histogram DRM fallback backend could not be initialized.");
+                    }
+                } else if (fallback_backend_initialized) {
+                    service->unicapture.fallback_video_capture = &fallback_video_backend;
+                }
+            } else {
+                INFO("Histogram DRM fallback disabled by configuration.");
+            }
         }
     }
 }
@@ -162,10 +203,18 @@ void service_destroy_backends(service_t* service)
         service->ui_backend_initialized = false;
     }
 
-    if (service->video_backend_initialized && service->video_backend.cleanup) {
+    if (service->video_backend_initialized && service->video_backend.cleanup && service->video_backend.state != NULL) {
         DBG("Cleaning up video backend...");
         DBG("Result: %d", service->video_backend.cleanup(service->video_backend.state));
         service->video_backend_initialized = false;
+    }
+
+    if (service->unicapture.fallback_video_capture != NULL && service->unicapture.fallback_video_capture->cleanup) {
+        DBG("Cleaning up Histogram fallback backend...");
+        service->unicapture.fallback_video_capture->cleanup(service->unicapture.fallback_video_capture->state);
+        free(service->unicapture.fallback_video_capture->name);
+        memset(service->unicapture.fallback_video_capture, 0, sizeof(capture_backend_t));
+        service->unicapture.fallback_video_capture = NULL;
     }
 }
 
@@ -455,9 +504,21 @@ static bool videooutput_callback(LSHandle* sh __attribute__((unused)), LSMessage
     raw_buffer hdr_type_buf = jstring_get(hdr_type_ref);
     const char* hdr_type_str = hdr_type_buf.m_str;
     INFO("videooutput_callback: hdrType: %s", hdr_type_str);
+    if (service->unicapture.fallback_video_running && service->unicapture.drm_fallback_start_us > 0) {
+        struct timespec ts_vo;
+        clock_gettime(CLOCK_MONOTONIC, &ts_vo);
+        uint64_t now_vo = (uint64_t)ts_vo.tv_sec * 1000000ULL + (uint64_t)(ts_vo.tv_nsec / 1000ULL);
+        if (!service->unicapture.drm_app_foreground && !service->unicapture.vtcapture_stalled && now_vo > service->unicapture.drm_fallback_start_us + 4000000ULL) {
+            INFO("videooutput_callback: video source changed during DRM fallback, signaling return to UI/video capture");
+            service->unicapture.drm_app_foreground = false;
+            service->unicapture.app_switched = true;
+        }
+    }
 
     DynamicRange range = get_dynamic_range(hdr_type_str);
-    int ret = set_hdr_state(service->settings->unix_socket ? "127.0.0.1" : service->settings->address, RPC_PORT, range);
+    service->last_tv_range = range;
+    bool disable_hdr = service->unicapture.fallback_video_running;
+    int ret = set_hdr_state(service->settings->unix_socket ? "127.0.0.1" : service->settings->address, RPC_PORT, range, disable_hdr);
     if (ret != 0) {
         ERR("videooutput_callback: set_hdr_state failed, ret: %d", ret);
     }
@@ -465,6 +526,66 @@ static bool videooutput_callback(LSHandle* sh __attribute__((unused)), LSMessage
     jstring_free_buffer(hdr_type_buf);
     j_release(&parsed);
 
+    return true;
+}
+
+static bool is_hdmi_input_app(const char* app_id, size_t len)
+{
+    if (!app_id || len == 0)
+        return false;
+    char buf[128];
+    size_t n = len < sizeof(buf) - 1 ? len : sizeof(buf) - 1;
+    for (size_t i = 0; i < n; i++) {
+        char c = app_id[i];
+        buf[i] = (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c;
+    }
+    buf[n] = 0;
+    return strstr(buf, "com.webos.app.hdmi") != NULL;
+}
+
+static bool is_drm_streaming_app(const char* app_id, size_t len)
+{
+    if (!app_id || len == 0)
+        return false;
+    char buf[128];
+    size_t n = len < sizeof(buf) - 1 ? len : sizeof(buf) - 1;
+    for (size_t i = 0; i < n; i++) {
+        char c = app_id[i];
+        buf[i] = (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c;
+    }
+    buf[n] = '\0';
+    return strstr(buf, "netflix") != NULL || strstr(buf, "amazon") != NULL || strstr(buf, "primevideo") != NULL || strstr(buf, "disney") != NULL || strstr(buf, "appletv") != NULL || strstr(buf, "hbo") != NULL || strstr(buf, "max") != NULL || strstr(buf, "paramount") != NULL || strstr(buf, "peacock") != NULL || strstr(buf, "hulu") != NULL || strstr(buf, "skyshowtime") != NULL || strstr(buf, "dazn") != NULL || strstr(buf, "joyn") != NULL || strstr(buf, "rtlplus") != NULL || strstr(buf, "wow") != NULL || strstr(buf, "rakuten") != NULL || strstr(buf, "crunchyroll") != NULL || strstr(buf, "plex") != NULL;
+}
+
+static bool foreground_app_callback(LSHandle* sh __attribute__((unused)), LSMessage* msg, void* data)
+{
+    JSchemaInfo schema;
+    jvalue_ref parsed;
+    service_t* service = (service_t*)data;
+    static char last_app[128] = { 0 };
+
+    jschema_info_init(&schema, jschema_all(), NULL, NULL);
+    parsed = jdom_parse(j_cstr_to_buffer(LSMessageGetPayload(msg)), DOMOPT_NOOPT, &schema);
+    if (jis_null(parsed) || !jis_valid(parsed)) {
+        return false;
+    }
+    jvalue_ref app_id_ref = jobject_get(parsed, j_cstr_to_buffer("appId"));
+    if (!jis_null(app_id_ref) && jis_valid(app_id_ref) && jis_string(app_id_ref)) {
+        raw_buffer app_buf = jstring_get(app_id_ref);
+        if (app_buf.m_str != NULL && app_buf.m_len > 0) {
+            if (last_app[0] != '\0' && strncmp(last_app, app_buf.m_str, sizeof(last_app) - 1) != 0) {
+                INFO("Foreground app switched: %s -> %.*s", last_app, (int)app_buf.m_len, app_buf.m_str);
+                service->unicapture.app_switched = true;
+            }
+            service->unicapture.drm_app_foreground = is_drm_streaming_app(app_buf.m_str, app_buf.m_len);
+            service->unicapture.hdmi_app_foreground = is_hdmi_input_app(app_buf.m_str, app_buf.m_len);
+            service->unicapture.home_app_foreground = (app_buf.m_len >= 18 && strncmp(app_buf.m_str, "com.webos.app.home", 18) == 0);
+            service->unicapture.home_app_foreground = (app_buf.m_len >= 18 && strncmp(app_buf.m_str, "com.webos.app.home", 18) == 0);
+            snprintf(last_app, sizeof(last_app), "%.*s", (int)app_buf.m_len, app_buf.m_str);
+        }
+        jstring_free_buffer(app_buf);
+    }
+    j_release(&parsed);
     return true;
 }
 
@@ -506,7 +627,9 @@ static bool picture_callback(LSHandle* sh __attribute__((unused)), LSMessage* ms
     INFO("picture_callback: dynamicRange: %s", dynamic_range_str);
 
     DynamicRange range = get_dynamic_range(dynamic_range_str);
-    int ret = set_hdr_state(service->settings->unix_socket ? "127.0.0.1" : service->settings->address, RPC_PORT, range);
+    service->last_tv_range = range;
+    bool disable_hdr = service->unicapture.fallback_video_running;
+    int ret = set_hdr_state(service->settings->unix_socket ? "127.0.0.1" : service->settings->address, RPC_PORT, range, disable_hdr);
     if (ret != 0) {
         ERR("videooutput_callback: set_hdr_state failed, ret: %d", ret);
     }
@@ -554,6 +677,10 @@ int service_register(service_t* service, GMainLoop* loop)
         WARN("videooutput/getStatus call failed: %s", lserror.message);
     }
 
+    if (!LSCall(handle, "luna://com.webos.applicationManager/getForegroundAppInfo", "{\"subscribe\":true}", foreground_app_callback, (void*)service, NULL, &lserror)) {
+        WARN("applicationManager/getForegroundAppInfo call failed: %s", lserror.message);
+    }
+
     if (!LSCall(handle, "luna://com.webos.settingsservice/getSystemSettings", "{\"category\":\"picture\",\"subscribe\":true}", picture_callback, (void*)service, NULL, &lserror)) {
         WARN("settingsservice/getSystemSettings call failed: %s", lserror.message);
     }
@@ -569,6 +696,10 @@ int service_register(service_t* service, GMainLoop* loop)
 
         if (!LSCall(handlelegacy, "luna://com.webos.service.videooutput/getStatus", "{\"subscribe\":true}", videooutput_callback, (void*)service, NULL, &lserror)) {
             WARN("videooutput/getStatus call failed: %s", lserror.message);
+        }
+
+        if (!LSCall(handlelegacy, "luna://com.webos.applicationManager/getForegroundAppInfo", "{\"subscribe\":true}", foreground_app_callback, (void*)service, NULL, &lserror)) {
+            WARN("applicationManager/getForegroundAppInfo legacy call failed: %s", lserror.message);
         }
 
         if (!LSCall(handlelegacy, "luna://com.webos.settingsservice/getSystemSettings", "{\"category\":\"picture\",\"subscribe\":true}", picture_callback, (void*)service, NULL, &lserror)) {
