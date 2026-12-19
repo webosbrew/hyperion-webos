@@ -21,6 +21,7 @@ static int _connect_unix_socket(const char* hostname);
 static int _connect_inet_socket(const char* hostname, int port);
 static int _send_message(const void* buffer, size_t size);
 static int _write_message(const void* buffer, size_t size);
+static int _read_exact(void* buffer, size_t size);
 static bool _parse_reply(hyperionnet_Reply_table_t reply);
 
 static int sockfd;
@@ -50,14 +51,36 @@ int hyperion_read()
     if (!sockfd)
         return -1;
     uint8_t headbuff[4];
-    int n = read(sockfd, headbuff, 4);
-    uint32_t messageSize = ((headbuff[0] << 24) & 0xFF000000) | ((headbuff[1] << 16) & 0x00FF0000) | ((headbuff[2] << 8) & 0x0000FF00) | ((headbuff[3]) & 0x000000FF);
-    if (n < 0 || messageSize >= sizeof(recvBuff))
+    if (_read_exact(headbuff, sizeof(headbuff)) < 0)
         return -1;
-    n = read(sockfd, recvBuff, messageSize);
-    if (n < 0)
+    uint32_t messageSize = ((headbuff[0] << 24) & 0xFF000000) | ((headbuff[1] << 16) & 0x00FF0000) | ((headbuff[2] << 8) & 0x0000FF00) | ((headbuff[3]) & 0x000000FF);
+    if (messageSize >= sizeof(recvBuff))
+        return -1;
+    if (_read_exact(recvBuff, messageSize) < 0)
         return -1;
     _parse_reply(hyperionnet_Reply_as_root(recvBuff));
+    return 0;
+}
+
+// Reads exactly `size` bytes. Fails on error, on timeout, and when the server
+// closed the connection: read() returns 0 then, and returns it again at once
+// on every later call, so taking it for success leaves the caller spinning.
+int _read_exact(void* buffer, size_t size)
+{
+    uint8_t* out = buffer;
+    size_t done = 0;
+
+    while (done < size) {
+        ssize_t n = read(sockfd, out + done, size - done);
+        if (n == 0) {
+            WARN("Connection closed by server");
+            return -1;
+        }
+        if (n < 0)
+            return -1;
+        done += (size_t)n;
+    }
+
     return 0;
 }
 
