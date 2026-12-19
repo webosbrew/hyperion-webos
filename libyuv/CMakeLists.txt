@@ -1,10 +1,16 @@
 include(ExternalProject)
 
+# ExternalProject runs a separate CMake configure step.
+if(DEFINED CMAKE_POLICY_VERSION_MINIMUM)
+  set(libyuv_policy_arg -DCMAKE_POLICY_VERSION_MINIMUM=${CMAKE_POLICY_VERSION_MINIMUM})
+endif()
+
 ExternalProject_Add(
   libyuv
   GIT_REPOSITORY https://chromium.googlesource.com/libyuv/libyuv
   GIT_TAG fdc71956bdade0012b0628b5011b567c06c72308
   CMAKE_ARGS
+    ${libyuv_policy_arg}
     -DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}
     -DCMAKE_C_FLAGS=${COMMON_FLAGS}
     -DCMAKE_CXX_FLAGS=${COMMON_FLAGS}
