@@ -105,19 +105,24 @@ void* unicapture_vsync_handler(void* data)
 
     INFO("vsync thread starting...");
 
+    pthread_mutex_lock(&this->vsync_lock);
     while (this->vsync_thread_running) {
         if (this->vsync && this->video_capture_running && !this->video_capture_restart && this->video_capture->wait) {
+            pthread_mutex_unlock(&this->vsync_lock);
             if ((this->video_capture->wait(this->video_capture->state)) == -99) { // stop video capture (will be started again in unicapture_run())
                 INFO("Video capture restart requested.");
+                pthread_mutex_lock(&this->vsync_lock);
                 this->video_capture_restart = true;
+                pthread_mutex_unlock(&this->vsync_lock);
             }
         } else {
+            pthread_mutex_unlock(&this->vsync_lock);
             usleep(1000000 / (this->fps == 0 ? 30 : this->fps));
         }
         pthread_mutex_lock(&this->vsync_lock);
         pthread_cond_signal(&this->vsync_cond);
-        pthread_mutex_unlock(&this->vsync_lock);
     }
+    pthread_mutex_unlock(&this->vsync_lock);
 
     INFO("vsync thread finished");
 
@@ -173,7 +178,9 @@ void* unicapture_run(void* data)
             DBG("Attempting video capture init...");
             if (video_capture->start(video_capture->state) == 0) {
                 INFO("Video capture started");
+                pthread_mutex_lock(&this->vsync_lock);
                 this->video_capture_running = true;
+                pthread_mutex_unlock(&this->vsync_lock);
             }
         }
 
@@ -181,16 +188,20 @@ void* unicapture_run(void* data)
         uint64_t frame_start = getticks_us();
 
         pthread_mutex_lock(&this->vsync_lock);
-        pthread_cond_wait(&this->vsync_cond, &this->vsync_lock);
-        pthread_mutex_unlock(&this->vsync_lock);
+        if (!this->video_capture_restart) {
+            pthread_cond_wait(&this->vsync_cond, &this->vsync_lock);
+        }
         uint64_t frame_wait = getticks_us();
 
         if (this->video_capture_restart) {
+            pthread_mutex_unlock(&this->vsync_lock);
             INFO("Stopping video capture.");
             video_capture->terminate(video_capture->state);
+            pthread_mutex_lock(&this->vsync_lock);
             this->video_capture_running = false;
             this->video_capture_restart = false;
         }
+        pthread_mutex_unlock(&this->vsync_lock);
 
         frame_info_t ui_frame = { PIXFMT_INVALID };
         frame_info_t ui_frame_converted = { PIXFMT_INVALID };
@@ -349,11 +360,11 @@ void* unicapture_run(void* data)
             INFO("Buffer dumped to: %s", filename);
         }
 
-        if (this->callback != NULL && (target_format == PIXFMT_RGB || target_format == PIXFMT_ARGB)) {
+        if (got_frame && this->callback != NULL && (target_format == PIXFMT_RGB || target_format == PIXFMT_ARGB)) {
             this->callback(this->callback_data, final_frame.width, final_frame.height, final_frame.planes[0].buffer);
         }
 
-        if (this->callback_nv12 != NULL && target_format == PIXFMT_YUV420_SEMI_PLANAR) {
+        if (got_frame && this->callback_nv12 != NULL && target_format == PIXFMT_YUV420_SEMI_PLANAR) {
             this->callback_nv12(this->callback_data, final_frame.width, final_frame.height, final_frame.planes[0].buffer,
                 final_frame.planes[1].buffer, final_frame.planes[0].stride, final_frame.planes[1].stride);
         }
@@ -393,7 +404,9 @@ void* unicapture_run(void* data)
 
     if (this->vsync_thread_running) {
         DBG("Waiting for vsync thread to finish...");
+        pthread_mutex_lock(&this->vsync_lock);
         this->vsync_thread_running = false;
+        pthread_mutex_unlock(&this->vsync_lock);
         pthread_join(this->vsync_thread, NULL);
     }
 
