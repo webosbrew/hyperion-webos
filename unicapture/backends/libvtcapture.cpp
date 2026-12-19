@@ -56,6 +56,8 @@ int capture_init(cap_backend_config_t* config, void** state_p)
             goto err_destroy;
         }
     } catch (const std::runtime_error& err) {
+        ERR("Could not create vtcapture driver: %s", err.what());
+        ret = -1;
         goto err_destroy;
     }
 
