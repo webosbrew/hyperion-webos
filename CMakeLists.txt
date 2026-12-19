@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.6)
+cmake_minimum_required(VERSION 3.6...3.10)
 project(hyperion-webos VERSION 1.0 LANGUAGES C CXX)
 
 set(_cflags_list "")
@@ -6,6 +6,11 @@ list(APPEND _cflags_list
     -mcpu=cortex-a9 -mfloat-abi=softfp -mfpu=neon
 )
 list(JOIN _cflags_list " " COMMON_FLAGS)
+
+# CMake 4 dropped the policy versions requested by tv-native-apis and libyuv.
+if(CMAKE_VERSION VERSION_GREATER_EQUAL 4.0 AND NOT DEFINED CMAKE_POLICY_VERSION_MINIMUM)
+    set(CMAKE_POLICY_VERSION_MINIMUM 3.10)
+endif()
 
 add_subdirectory(libyuv)
 add_subdirectory(tv-native-apis)
