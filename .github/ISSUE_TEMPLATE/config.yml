@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: PicCap – TV app and user interface
+    url: https://github.com/TBSniller/piccap/issues/new/choose
+    about: Use this if PicCap won't install, the remote can't reach a button or settings won't save.
+  - name: OpenLGTV Discord
+    url: https://discord.gg/9sqAgHVRhP
+    about: Ask the community for help with setup or where to report a problem.

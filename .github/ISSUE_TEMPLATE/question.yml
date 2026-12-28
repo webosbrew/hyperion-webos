@@ -1,0 +1,34 @@
+name: Picture capture question
+description: Ask about capturing the TV picture or sending it to Hyperion or HyperHDR.
+labels: ["question"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **hyperion-webos** captures the TV picture and sends it to Hyperion or HyperHDR.
+        For help installing the app, using the remote or saving settings, go to [PicCap](https://github.com/TBSniller/piccap/issues/new/choose).
+
+        Use **English only**. Start with one or two sentences in your own words.
+  - type: textarea
+    id: question
+    attributes:
+      label: Where did you get stuck?
+      description: Ask one question. What are you trying to do?
+    validations:
+      required: true
+  - type: checkboxes
+    id: own_words
+    attributes:
+      label: First answer
+      options:
+        - label: I wrote my first answer in my own words, without AI.
+          required: true
+  - type: markdown
+    attributes:
+      value: |
+        **You can use AI for the rest of this form.** If you do, check the details and briefly say how it helped.
+  - type: textarea
+    id: context
+    attributes:
+      label: What have you tried or read?
+      description: Tell us which instructions you followed and what happened. Include your TV model and webOS version if relevant.

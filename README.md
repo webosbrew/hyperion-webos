@@ -13,9 +13,18 @@ Based on reverse-engineered internal system APIs. Still highly experimental.
 
 If you are looking for a user-friendly UI that ships this piece of software check [PicCap](https://github.com/TBSniller/piccap). This application mainly is the underlaying service for this software.
 
+## Contributing
+
+- [hyperion-webos](https://github.com/webosbrew/hyperion-webos/issues/new/choose) captures the picture. Report a black preview, frozen video or LEDs that only react to TV menus here.
+- [PicCap](https://github.com/TBSniller/piccap/issues/new/choose) handles the app. Report problems installing it, using the remote or saving settings there.
+
+See the [contribution and AI guidelines](CONTRIBUTING.md) for more details.
+
 ## Known issues
 * Everything is based on highly platform-specific reverse-engineered internal
   system APIs. Standard no-warranty clauses apply.
+* If the preview is black only in certain TV apps, see [protected video limitations](https://github.com/TBSniller/piccap/issues/38).
+* For model-specific results, see the [TV compatibility tracker](https://github.com/webosbrew/hyperion-webos/issues/16).
 
 ## Backends
 This software uses multiple capture backends, that may work differently on some

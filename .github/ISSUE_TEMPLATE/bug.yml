@@ -1,0 +1,75 @@
+name: Picture capture problem
+description: The preview is black, the picture freezes or the LEDs stop following the video.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **hyperion-webos** captures the TV picture and sends it to Hyperion or HyperHDR.
+        For help installing the app, using the remote or saving settings, go to [PicCap](https://github.com/TBSniller/piccap/issues/new/choose).
+
+        Use **English only**. Start with one or two sentences in your own words.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What went wrong?
+      description: What did you see on the TV, in the preview or on the LEDs?
+      placeholder: The LEDs follow the TV menus but go dark as soon as I start a video.
+    validations:
+      required: true
+  - type: checkboxes
+    id: own_words
+    attributes:
+      label: First answer
+      options:
+        - label: I wrote my first answer in my own words, without AI.
+          required: true
+  - type: markdown
+    attributes:
+      value: |
+        **You can use AI for the rest of this form.** If you do, check the details and briefly say how it helped.
+  - type: textarea
+    id: steps
+    attributes:
+      label: What were you watching when it happened?
+      description: Tell us which app, TV channel or HDMI device you used and what you did. Do the LEDs still react to the TV menus?
+    validations:
+      required: true
+  - type: input
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+  - type: markdown
+    attributes:
+      value: |
+        If you have shell access, you can run this **optional command** on your TV. Remove any serial numbers or other private details before posting.
+
+        ```sh
+        grep -h -E '"(hardware_id|core_os_release|product_id|webos_manufacturing_version|board_type)"' /var/run/nyx/*
+        ```
+  - type: textarea
+    id: tv
+    attributes:
+      label: Which TV do you use?
+      description: Enter the model and webOS or software version from your TV settings, or paste the command output here.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Which version are you using?
+      description: Look for the number next to hyperion-webos on PicCap's main screen. If you can't find it, give the PicCap version or write "unknown".
+    validations:
+      required: true
+  - type: textarea
+    id: setup
+    attributes:
+      label: How are your lights set up?
+      description: Do you use Hyperion or HyperHDR on the TV or another device? If you know them, include the video and UI backends and any quirks you enabled in PicCap.
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Anything else that helps?
+      description: Does another app or input work? You can attach a screenshot or a few log lines. Hide private details and leave out full crash reports.
