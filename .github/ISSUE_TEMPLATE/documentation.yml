@@ -1,0 +1,41 @@
+name: Picture capture instructions
+description: Report a missing step or incorrect information in the hyperion-webos guides.
+labels: ["documentation"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **hyperion-webos** captures the TV picture and sends it to Hyperion or HyperHDR.
+        For help installing the app, using the remote or saving settings, go to [PicCap](https://github.com/TBSniller/piccap/issues/new/choose).
+
+        Use **English only**. Start with one or two sentences in your own words.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Where did you get stuck?
+      description: What did you try and what was missing or misleading?
+    validations:
+      required: true
+  - type: checkboxes
+    id: own_words
+    attributes:
+      label: First answer
+      options:
+        - label: I wrote my first answer in my own words, without AI.
+          required: true
+  - type: markdown
+    attributes:
+      value: |
+        **You can use AI for the rest of this form.** If you do, check the details and briefly say how it helped.
+  - type: input
+    id: location
+    attributes:
+      label: Page or section
+      description: Link the instructions or tell us where you looked.
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Suggested correction
+      description: If you found a way that works, tell us what you did and which TV you tried it on.

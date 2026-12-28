@@ -1,0 +1,41 @@
+name: Picture capture feature request
+description: Suggest a change to how the TV picture is captured or sent to Hyperion or HyperHDR.
+labels: ["feature request"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **hyperion-webos** captures the TV picture and sends it to Hyperion or HyperHDR.
+        For help installing the app, using the remote or saving settings, go to [PicCap](https://github.com/TBSniller/piccap/issues/new/choose).
+
+        Use **English only**. Start with one or two sentences in your own words.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What is hard to do today?
+      description: Give one real example. What workaround do you use now?
+    validations:
+      required: true
+  - type: checkboxes
+    id: own_words
+    attributes:
+      label: First answer
+      options:
+        - label: I wrote my first answer in my own words, without AI.
+          required: true
+  - type: markdown
+    attributes:
+      value: |
+        **You can use AI for the rest of this form.** If you do, check the details and briefly say how it helped.
+  - type: textarea
+    id: outcome
+    attributes:
+      label: What would make this easier?
+      description: What would you like to happen instead?
+    validations:
+      required: true
+  - type: textarea
+    id: setup
+    attributes:
+      label: What do you use?
+      description: Tell us which TV, app or HDMI device you use if it matters for this request.
